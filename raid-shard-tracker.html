@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shard Tracker</title>
+<style>
+body{margin:0;padding:12px;font-family:system-ui,sans-serif;background:#14141c;color:#eee}
+h1{font-size:18px;margin:0 0 10px}
+.card{background:#20202c;border-radius:12px;padding:12px;margin-bottom:10px;border-left:6px solid var(--c)}
+h2{font-size:16px;margin:0 0 8px;color:var(--c)}
+button{border:0;border-radius:8px;padding:10px 12px;margin:3px 3px 3px 0;background:#383849;color:#fff;font-size:14px}
+.open{background:var(--c);color:#000;font-weight:700}
+.row{display:flex;justify-content:space-between;align-items:center;margin:4px 0;font-size:14px}
+input{width:56px;background:#14141c;color:#fff;border:1px solid #555;border-radius:6px;padding:5px;font-size:14px}
+small{color:#aaa}
+</style>
+</head>
+<body>
+<h1>Raid Shard Tracker</h1>
+<p><small>1. Tap Open. 2. If you got an Epic, Legendary or Mythic, tap it. After a 10x, first set "pulls after it" (0 = it was the last one). If you got several of one rarity, use the last one. You can type over any mercy count.</small></p>
+<button onclick="undo()">Undo</button>
+<div id="app"></div>
+<script>
+// [base %, mercy starts after, % added per pull]
+const SHARDS = {
+  Ancient:{c:'#4da3ff', r:{Epic:[8,20,2], Legendary:[0.5,200,5]}},
+  Void:   {c:'#b57bff', r:{Epic:[8,20,2], Legendary:[0.5,200,5]}},
+  Sacred: {c:'#ffcc33', r:{Legendary:[6,12,2]}},
+  Primal: {c:'#ff5c5c', r:{Epic:[8,20,2], Legendary:[1,75,1], Mythic:[0.5,200,10]}}
+};
+const KEY = 'raidShards';
+let state = {}, history = [];
+try { state = JSON.parse(localStorage.getItem(KEY)) || {}; } catch(e) {}
+for (const s in SHARDS) {
+  state[s] = state[s] || {total:0, m:{}, got:{}};
+  for (const r in SHARDS[s].r) { state[s].m[r] ||= 0; state[s].got[r] ||= 0; }
+}
+function save(){ try { localStorage.setItem(KEY, JSON.stringify(state)); } catch(e) {} }
+function remember(){ history.push(JSON.stringify(state)); if (history.length > 50) history.shift(); }
+function undo(){ if (history.length) { state = JSON.parse(history.pop()); save(); draw(); } }
+function open_(s,n){
+  remember();
+  state[s].total += n;
+  for (const r in state[s].m) state[s].m[r] += n;
+  save(); draw();
+}
+function got(s,r){
+  const after = Math.max(0, Math.min(9, parseInt(document.getElementById('after-'+s).value) || 0));
+  remember();
+  state[s].got[r]++;
+  state[s].m[r] = after;
+  save(); draw();
+}
+function setMercy(s,r,v){ remember(); state[s].m[r] = Math.max(0, parseInt(v) || 0); save(); draw(); }
+function chance([base,start,step], n){ return Math.min(100, base + Math.max(0, n - start + 1) * step); }
+function draw(){
+  document.getElementById('app').innerHTML = Object.entries(SHARDS).map(([s,d]) => `
+    <div class="card" style="--c:${d.c}">
+      <h2>${s} <small>opened: ${state[s].total}</small></h2>
+      <button class="open" onclick="open_('${s}',1)">Open 1</button>
+      <button class="open" onclick="open_('${s}',10)">Open 10</button>
+      ${Object.entries(d.r).map(([r,rule]) => `
+        <div class="row">
+          <span>${r}: <b>${chance(rule, state[s].m[r])}%</b> <small>(got ${state[s].got[r]})</small></span>
+          <span><small>mercy</small> <input type="number" min="0" value="${state[s].m[r]}" onchange="setMercy('${s}','${r}',this.value)"></span>
+        </div>`).join('')}
+      ${Object.keys(d.r).map(r => `<button onclick="got('${s}','${r}')">Got ${r}</button>`).join('')}
+      <div><small>pulls after it</small> <input id="after-${s}" type="number" min="0" max="9" value="0"></div>
+    </div>`).join('');
+}
+draw();
+</script>
+</body>
+</html>
