@@ -1,0 +1,213 @@
+name: Build APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create the Android project
+        run: |
+          mkdir -p project/app/src/main/java/com/raid/tracker project/app/src/main/assets
+          cp raid-shard-tracker.html project/app/src/main/assets/index.html
+          cd project
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.raid.tracker'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.raid.tracker'
+                  minSdk 26
+                  targetSdk 33
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <application android:label="Shard Tracker">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".OverlayService"/>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/raid/tracker/MainActivity.java <<'EOF'
+          package com.raid.tracker;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.provider.Settings;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+              private boolean asked = false;
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (Settings.canDrawOverlays(this)) {
+                      startForegroundService(new Intent(this, OverlayService.class));
+                      finish();
+                  } else if (!asked) {
+                      asked = true;
+                      Toast.makeText(this, "Allow Shard Tracker to display over other apps", Toast.LENGTH_LONG).show();
+                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              Uri.parse("package:" + getPackageName())));
+                  } else {
+                      finish();
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/raid/tracker/OverlayService.java <<'EOF'
+          package com.raid.tracker;
+
+          import android.app.*;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.os.IBinder;
+          import android.view.*;
+          import android.webkit.WebView;
+          import android.widget.*;
+
+          public class OverlayService extends Service {
+              private WindowManager wm;
+              private TextView bubble;
+              private LinearLayout panel;
+              private boolean open = false;
+
+              @Override
+              public IBinder onBind(Intent i) { return null; }
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  NotificationChannel ch = new NotificationChannel("t", "Tracker", NotificationManager.IMPORTANCE_LOW);
+                  getSystemService(NotificationManager.class).createNotificationChannel(ch);
+                  startForeground(1, new Notification.Builder(this, "t")
+                          .setContentTitle("Shard Tracker is running")
+                          .setSmallIcon(android.R.drawable.ic_menu_edit)
+                          .build());
+                  wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                  makePanel();
+                  makeBubble();
+              }
+
+              private WindowManager.LayoutParams params(int w, int h, int flags) {
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, h,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.TOP | Gravity.LEFT;
+                  return p;
+              }
+
+              private void makePanel() {
+                  panel = new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setBackgroundColor(Color.rgb(20, 20, 28));
+
+                  LinearLayout bar = new LinearLayout(this);
+                  Button hide = new Button(this);
+                  hide.setText("Hide");
+                  hide.setOnClickListener(v -> toggle());
+                  Button stop = new Button(this);
+                  stop.setText("Close app");
+                  stop.setOnClickListener(v -> stopSelf());
+                  bar.addView(hide);
+                  bar.addView(stop);
+                  panel.addView(bar);
+
+                  WebView web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.loadUrl("file:///android_asset/index.html");
+                  panel.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+              }
+
+              private void toggle() {
+                  if (open) {
+                      wm.removeView(panel);
+                  } else {
+                      int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.6);
+                      int h = (int) (getResources().getDisplayMetrics().heightPixels * 0.9);
+                      wm.addView(panel, params(w, h, WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL));
+                  }
+                  open = !open;
+              }
+
+              private void makeBubble() {
+                  bubble = new TextView(this);
+                  bubble.setText("SHARD");
+                  bubble.setTextColor(Color.BLACK);
+                  bubble.setBackgroundColor(Color.rgb(255, 204, 51));
+                  bubble.setPadding(24, 24, 24, 24);
+                  WindowManager.LayoutParams p = params(-2, -2, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+                  p.gravity = Gravity.TOP | Gravity.RIGHT;
+                  p.y = 200;
+                  final float[] start = new float[2];
+                  final boolean[] moved = new boolean[1];
+                  bubble.setOnTouchListener((v, e) -> {
+                      if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                          start[0] = e.getRawY();
+                          start[1] = p.y;
+                          moved[0] = false;
+                      } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                          float dy = e.getRawY() - start[0];
+                          if (Math.abs(dy) > 20) moved[0] = true;
+                          p.y = (int) (start[1] + dy);
+                          wm.updateViewLayout(bubble, p);
+                      } else if (e.getAction() == MotionEvent.ACTION_UP && !moved[0]) {
+                          toggle();
+                      }
+                      return true;
+                  });
+                  wm.addView(bubble, p);
+              }
+
+              @Override
+              public void onDestroy() {
+                  if (open) wm.removeView(panel);
+                  wm.removeView(bubble);
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: Build
+        run: gradle -p project assembleDebug
+
+      - name: Publish the APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp project/app/build/outputs/apk/debug/app-debug.apk ShardTracker.apk
+          gh release create "build-${{ github.run_number }}" ShardTracker.apk --title "Shard Tracker ${{ github.run_number }}" --notes "Download ShardTracker.apk"
